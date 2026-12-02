@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 VOYAGE_APP_NAME = "YT-DLP API"
-VOYAGE_VERSION = "2.3.0"
+VOYAGE_VERSION = "2.2.0"
 VOYAGE_MAX_SEARCH_RESULTS = 10
 VOYAGE_DOWNLOAD_DIR = Path(tempfile.gettempdir()) / "voyage-media"
 VOYAGE_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -38,7 +38,7 @@ VOYAGE_WEB_DIR = VOYAGE_APP_DIR / "web"
 
 voyage_app = FastAPI(
     title=VOYAGE_APP_NAME,
-    description="Public API for YouTube search, metadata, formats, subtitles, playlists, and media downloads. Optional owner-managed YouTube cookies are configured server-side; API users do not sign in.",
+    description="Public, keyless API for YouTube search, metadata, formats, subtitles, playlists, and media downloads. No end-user sign-in or CAPTCHA flow is required by this API.",
     version=VOYAGE_VERSION,
     docs_url="/docs",
     redoc_url="/redoc",
@@ -76,15 +76,15 @@ def voyage_validate_youtube_url(voyage_url: str) -> str:
     return voyage_url
 
 def voyage_ydl_base_options():
-    """Build shared yt-dlp options with optional server-side YouTube cookies.
+    """
+    Shared yt-dlp options.
 
-    Configure YOUTUBE_COOKIES_FILE to point to a private Netscape-format
-    cookies.txt file. On Render, upload it as a Secret File and set the value
-    to /etc/secrets/youtube-cookies.txt. All API operations that use yt-dlp
-    inherit this option, so end users never need to authenticate themselves.
+    Optional YouTube authentication cookies can be supplied securely through
+    YOUTUBE_COOKIES_FILE. On Render, add the cookies.txt file as a Secret File
+    and set YOUTUBE_COOKIES_FILE=/etc/secrets/youtube-cookies.txt.
 
-    Cookie files are session credentials: never log, return, commit, or bundle
-    their contents. Without the environment variable, yt-dlp runs anonymously.
+    Cookie files contain session credentials. Never commit them to GitHub,
+    include them in the ZIP, or expose their contents in logs or API responses.
     """
     voyage_options = {
         "quiet": True,
@@ -101,35 +101,16 @@ def voyage_ydl_base_options():
     voyage_cookie_file = os.getenv("YOUTUBE_COOKIES_FILE", "").strip()
     if voyage_cookie_file:
         voyage_cookie_path = Path(voyage_cookie_file).expanduser()
-        if not voyage_cookie_path.is_file():
+        if voyage_cookie_path.is_file():
+            voyage_options["cookiefile"] = str(voyage_cookie_path)
+        else:
+            # Fail clearly instead of silently pretending cookies are enabled.
             raise RuntimeError(
-                "YOUTUBE_COOKIES_FILE is configured, but the cookie file was "
-                "not found. Check the Render Secret File filename and path."
+                "YOUTUBE_COOKIES_FILE is set, but the file does not exist "
+                "or is not readable. Check the Render Secret File path."
             )
-        if not os.access(voyage_cookie_path, os.R_OK) or voyage_cookie_path.stat().st_size == 0:
-            raise RuntimeError(
-                "The configured YouTube cookie file is empty or unreadable. "
-                "Upload a valid Netscape-format cookies.txt Secret File."
-            )
-        voyage_options["cookiefile"] = str(voyage_cookie_path)
 
     return voyage_options
-
-
-def voyage_youtube_error_message(error: Exception, operation: str) -> str:
-    """Return a useful error without exposing private cookie contents."""
-    message = str(error)
-    lowered = message.lower()
-    if "sign in to confirm" in lowered or "confirm you’re not a bot" in lowered or "confirm you're not a bot" in lowered:
-        return (
-            "YouTube challenged this server request. The API's owner-managed "
-            "authentication is used automatically; end users do not need to "
-            "sign in. Cookies may help, but YouTube can still restrict a "
-            "server IP. Try again later."
-        )
-    if "youtube_cookies_file" in lowered or "cookie file" in lowered:
-        return message[:300]
-    return f"{operation} failed: {message[:250]}"
 
 def voyage_video_url(voyage_item):
     voyage_candidate = voyage_item.get("webpage_url") or voyage_item.get("url") or ""
@@ -254,7 +235,9 @@ def voyage_download_worker(voyage_job_id, voyage_url, voyage_format):
     except Exception as voyage_error:
         for voyage_item in VOYAGE_DOWNLOAD_DIR.glob(f"{voyage_job_id}.*"):
             voyage_remove_file(str(voyage_item))
-        voyage_message = voyage_youtube_error_message(voyage_error, "Download")
+        voyage_message = str(voyage_error)
+        if "Sign in to confirm" in voyage_message or "confirm you’re not a bot" in voyage_message.lower():
+            voyage_message = "YouTube temporarily challenged this extraction. This is a source-side restriction, not an API sign-in requirement. Try again later or use another public video."
         with _voyage_jobs_lock:
             if voyage_job_id in _voyage_jobs:
                 _voyage_jobs[voyage_job_id].update({"status": "failed", "error": voyage_message[:500]})
@@ -328,7 +311,10 @@ def voyage_search(request: Request, q: str = Query(..., min_length=2, max_length
                 })
         return {"status": True, "query": q, "count": len(voyage_results), "results": voyage_results}
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Search"))
+        voyage_message = str(voyage_error)
+        if "Sign in to confirm" in voyage_message or "confirm you’re not a bot" in voyage_message.lower():
+            voyage_message = "YouTube challenged this server request. If you own this API, configure a valid YOUTUBE_COOKIES_FILE Render Secret File and retry. Cookies may help but cannot guarantee access from a blocked server IP."
+        raise HTTPException(status_code=502, detail=f"Search failed: {voyage_message[:400]}")
 
 @voyage_app.get("/downloader/ytinfo")
 @voyage_app.get("/api/info")
@@ -340,7 +326,10 @@ def voyage_info(request: Request, url: str = Query(..., min_length=8, max_length
             voyage_data = voyage_ydl.extract_info(voyage_url, download=False)
         return {"status": True, "result": voyage_clean_info(voyage_data)}
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Info extraction"))
+        voyage_message = str(voyage_error)
+        if "Sign in to confirm" in voyage_message or "confirm you’re not a bot" in voyage_message.lower():
+            voyage_message = "YouTube challenged this server request. Configure a valid YOUTUBE_COOKIES_FILE Render Secret File if you control this API. Cookies may help but cannot guarantee access from a blocked server IP."
+        raise HTTPException(status_code=502, detail=f"Info extraction failed: {voyage_message[:400]}")
 
 @voyage_app.get("/downloader/ytformats")
 @voyage_app.get("/api/formats")
@@ -362,7 +351,10 @@ def voyage_formats(request: Request, url: str = Query(..., min_length=8, max_len
                 })
         return {"status": True, "video": voyage_clean_info(voyage_data), "count": len(voyage_formats), "formats": voyage_formats[:100]}
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Format extraction"))
+        voyage_message = str(voyage_error)
+        if "Sign in to confirm" in voyage_message or "confirm you’re not a bot" in voyage_message.lower():
+            voyage_message = "YouTube challenged this server request. Configure a valid YOUTUBE_COOKIES_FILE Render Secret File if you control this API. Cookies may help but cannot guarantee access from a blocked server IP."
+        raise HTTPException(status_code=502, detail=f"Format extraction failed: {voyage_message[:400]}")
 
 @voyage_app.get("/downloader/ytsubtitle")
 @voyage_app.get("/api/subtitles")
@@ -378,7 +370,7 @@ def voyage_subtitles(request: Request, url: str = Query(..., min_length=8, max_l
             "automatic_captions": {key: [{"ext": item.get("ext"), "name": item.get("name")} for item in value[:3]] for key, value in (voyage_data.get("automatic_captions") or {}).items()},
         }
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Subtitle lookup"))
+        raise HTTPException(status_code=502, detail=f"Subtitle lookup failed: {str(voyage_error)[:250]}")
 
 @voyage_app.get("/downloader/ytplaylist")
 @voyage_app.get("/api/playlist")
@@ -400,7 +392,7 @@ def voyage_playlist(request: Request, url: str = Query(..., min_length=8, max_le
                 })
         return {"status": True, "title": voyage_data.get("title"), "count": len(voyage_entries), "entries": voyage_entries}
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Playlist extraction"))
+        raise HTTPException(status_code=502, detail=f"Playlist extraction failed: {str(voyage_error)[:250]}")
 
 def voyage_download_options(voyage_format: str, voyage_quality: str = "best", voyage_output: str = ""):
     voyage_options = {**voyage_ydl_base_options(), "outtmpl": voyage_output, "overwrites": True}
@@ -466,7 +458,7 @@ def voyage_immediate_media(voyage_url: str, voyage_format: str, voyage_quality: 
     except Exception as voyage_error:
         for voyage_item in VOYAGE_DOWNLOAD_DIR.glob(f"{voyage_id}.*"):
             voyage_remove_file(str(voyage_item))
-        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Media extraction"))
+        raise HTTPException(status_code=502, detail=f"Media extraction failed: {str(voyage_error)[:300]}")
     finally:
         _voyage_download_slots.release()
 
@@ -495,7 +487,7 @@ def voyage_named_downloader(request: Request, url: str, media_format: str, respo
             "response_modes": {"json": "Use response=json", "file": "Use response=file to receive the media file directly"},
         }
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Media information extraction"))
+        raise HTTPException(status_code=502, detail=f"Media information extraction failed: {str(voyage_error)[:250]}")
 
 
 @voyage_app.get("/downloader/ytplay")
@@ -528,7 +520,7 @@ def voyage_ytthumbnail(request: Request, url: str = Query(..., min_length=8, max
             voyage_data = voyage_ydl.extract_info(voyage_url, download=False)
         return {"status": True, "id": voyage_data.get("id"), "title": voyage_data.get("title"), "thumbnail": voyage_data.get("thumbnail")}
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Thumbnail extraction"))
+        raise HTTPException(status_code=502, detail=f"Thumbnail extraction failed: {str(voyage_error)[:250]}")
 
 
 @voyage_app.post("/api/jobs")
