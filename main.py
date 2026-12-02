@@ -10,7 +10,10 @@ import uuid
 import threading
 import tempfile
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
+from urllib.request import Request as URLRequest, urlopen
+import json
+import mimetypes
 from typing import Optional
 
 import yt_dlp
@@ -22,7 +25,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 VOYAGE_APP_NAME = "YT-DLP API"
-VOYAGE_VERSION = "2.2.0"
+VOYAGE_VERSION = "2.5.0"
+TRASHCORE_BASE_URL = os.getenv("TRASHCORE_BASE_URL", "https://api.drextrash.online").rstrip("/")
+TRASHCORE_TIMEOUT_SECONDS = float(os.getenv("TRASHCORE_TIMEOUT_SECONDS", "25"))
 VOYAGE_MAX_SEARCH_RESULTS = 10
 VOYAGE_DOWNLOAD_DIR = Path(tempfile.gettempdir()) / "voyage-media"
 VOYAGE_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -38,7 +43,7 @@ VOYAGE_WEB_DIR = VOYAGE_APP_DIR / "web"
 
 voyage_app = FastAPI(
     title=VOYAGE_APP_NAME,
-    description="Public, keyless API for YouTube search, metadata, formats, subtitles, playlists, and media downloads. No end-user sign-in or CAPTCHA flow is required by this API.",
+    description="Public API for YouTube search, metadata, formats, subtitles, playlists, and media downloads. Optional owner-managed YouTube cookies are configured server-side; API users do not sign in.",
     version=VOYAGE_VERSION,
     docs_url="/docs",
     redoc_url="/redoc",
@@ -76,15 +81,15 @@ def voyage_validate_youtube_url(voyage_url: str) -> str:
     return voyage_url
 
 def voyage_ydl_base_options():
-    """
-    Shared yt-dlp options.
+    """Build shared yt-dlp options with optional server-side YouTube cookies.
 
-    Optional YouTube authentication cookies can be supplied securely through
-    YOUTUBE_COOKIES_FILE. On Render, add the cookies.txt file as a Secret File
-    and set YOUTUBE_COOKIES_FILE=/etc/secrets/youtube-cookies.txt.
+    Configure YOUTUBE_COOKIES_FILE to point to a private Netscape-format
+    cookies.txt file. On Render, upload it as a Secret File and set the value
+    to /etc/secrets/youtube-cookies.txt. All API operations that use yt-dlp
+    inherit this option, so end users never need to authenticate themselves.
 
-    Cookie files contain session credentials. Never commit them to GitHub,
-    include them in the ZIP, or expose their contents in logs or API responses.
+    Cookie files are session credentials: never log, return, commit, or bundle
+    their contents. Without the environment variable, yt-dlp runs anonymously.
     """
     voyage_options = {
         "quiet": True,
@@ -101,16 +106,35 @@ def voyage_ydl_base_options():
     voyage_cookie_file = os.getenv("YOUTUBE_COOKIES_FILE", "").strip()
     if voyage_cookie_file:
         voyage_cookie_path = Path(voyage_cookie_file).expanduser()
-        if voyage_cookie_path.is_file():
-            voyage_options["cookiefile"] = str(voyage_cookie_path)
-        else:
-            # Fail clearly instead of silently pretending cookies are enabled.
+        if not voyage_cookie_path.is_file():
             raise RuntimeError(
-                "YOUTUBE_COOKIES_FILE is set, but the file does not exist "
-                "or is not readable. Check the Render Secret File path."
+                "YOUTUBE_COOKIES_FILE is configured, but the cookie file was "
+                "not found. Check the Render Secret File filename and path."
             )
+        if not os.access(voyage_cookie_path, os.R_OK) or voyage_cookie_path.stat().st_size == 0:
+            raise RuntimeError(
+                "The configured YouTube cookie file is empty or unreadable. "
+                "Upload a valid Netscape-format cookies.txt Secret File."
+            )
+        voyage_options["cookiefile"] = str(voyage_cookie_path)
 
     return voyage_options
+
+
+def voyage_youtube_error_message(error: Exception, operation: str) -> str:
+    """Return a useful error without exposing private cookie contents."""
+    message = str(error)
+    lowered = message.lower()
+    if "sign in to confirm" in lowered or "confirm you’re not a bot" in lowered or "confirm you're not a bot" in lowered:
+        return (
+            "YouTube challenged this server request. The API's owner-managed "
+            "authentication is used automatically; end users do not need to "
+            "sign in. Cookies may help, but YouTube can still restrict a "
+            "server IP. Try again later."
+        )
+    if "youtube_cookies_file" in lowered or "cookie file" in lowered:
+        return message[:300]
+    return f"{operation} failed: {message[:250]}"
 
 def voyage_video_url(voyage_item):
     voyage_candidate = voyage_item.get("webpage_url") or voyage_item.get("url") or ""
@@ -235,13 +259,33 @@ def voyage_download_worker(voyage_job_id, voyage_url, voyage_format):
     except Exception as voyage_error:
         for voyage_item in VOYAGE_DOWNLOAD_DIR.glob(f"{voyage_job_id}.*"):
             voyage_remove_file(str(voyage_item))
-        voyage_message = str(voyage_error)
-        if "Sign in to confirm" in voyage_message or "confirm you’re not a bot" in voyage_message.lower():
-            voyage_message = "YouTube temporarily challenged this extraction. This is a source-side restriction, not an API sign-in requirement. Try again later or use another public video."
-        with _voyage_jobs_lock:
-            if voyage_job_id in _voyage_jobs:
-                _voyage_jobs[voyage_job_id].update({"status": "failed", "error": voyage_message[:500]})
-        _voyage_analytics["downloads_failed"] += 1
+        try:
+            voyage_fallback = voyage_trashcore_media_file(voyage_url, voyage_format)
+            voyage_fallback_path = Path(voyage_fallback["path"])
+            voyage_fallback_ext = voyage_fallback["extension"]
+            with _voyage_jobs_lock:
+                if voyage_job_id in _voyage_jobs:
+                    _voyage_jobs[voyage_job_id].update({
+                        "status": "completed", "progress": 100,
+                        "title": voyage_fallback["title"],
+                        "file_path": str(voyage_fallback_path),
+                        "filename": voyage_safe_filename(voyage_fallback["title"]) + voyage_fallback_ext,
+                        "mime_type": voyage_fallback["mime_type"],
+                        "completed_at": time.time(),
+                        "download_url": f"/api/jobs/{voyage_job_id}/file",
+                        "provider": "trashcore",
+                        "error": None,
+                    })
+            _voyage_analytics["downloads_completed"] += 1
+        except Exception as voyage_trashcore_error:
+            voyage_message = voyage_youtube_error_message(voyage_error, "Download")
+            with _voyage_jobs_lock:
+                if voyage_job_id in _voyage_jobs:
+                    _voyage_jobs[voyage_job_id].update({
+                        "status": "failed",
+                        "error": (voyage_message + " | Trashcore: " + str(voyage_trashcore_error))[:500],
+                    })
+            _voyage_analytics["downloads_failed"] += 1
     finally:
         _voyage_download_slots.release()
 
@@ -265,6 +309,7 @@ def voyage_api_root(request: Request):
         "name": VOYAGE_APP_NAME, "developer": "Lord Voyage", "status": "online",
         "version": VOYAGE_VERSION, "docs": f"{voyage_base_url}/docs", "web": f"{voyage_base_url}/",
         "base_url": voyage_base_url,
+        "providers": {"primary": "yt-dlp", "fallback": "Trashcore"},
         "endpoints": {
             "ytplay": f"{voyage_base_url}/downloader/ytplay?url=YOUTUBE_URL",
             "ytsearch": f"{voyage_base_url}/downloader/ytsearch?q=SEARCH_QUERY&limit=5",
@@ -289,6 +334,167 @@ def voyage_api_root(request: Request):
 def voyage_health():
     return {"status": True, "service": "voyage-media-api", "version": VOYAGE_VERSION}
 
+
+TRASHCORE_ENDPOINTS = {
+    "mp3": [
+        "ytmp3", "ytmp3v1", "ytmp3v6", "yta", "ytastream",
+    ],
+    "mp4": [
+        "ytmp4", "ytmp4v1", "ytmp4v6", "video", "videov2", "ytv", "ytvideov6",
+    ],
+    "play": [
+        "ytplay", "ytplayv2", "ytplayv3", "ytplayv6",
+    ],
+}
+
+
+def voyage_trashcore_call(endpoint: str, query: str):
+    """Call one Trashcore endpoint. q is the documented required parameter."""
+    voyage_url = f"{TRASHCORE_BASE_URL}/downloader/{endpoint}?{urlencode({'q': query})}"
+    voyage_request = URLRequest(
+        voyage_url,
+        headers={"Accept": "application/json, */*", "User-Agent": "VoyageMediaAPI/2.5"},
+        method="GET",
+    )
+    with urlopen(voyage_request, timeout=TRASHCORE_TIMEOUT_SECONDS) as voyage_response:
+        voyage_body = voyage_response.read()
+        voyage_content_type = voyage_response.headers.get("Content-Type", "").lower()
+        voyage_status = voyage_response.status
+
+    if voyage_status < 200 or voyage_status >= 300:
+        raise RuntimeError(f"Trashcore HTTP {voyage_status}")
+
+    if "json" in voyage_content_type or voyage_body[:1] in (b"{", b"["):
+        try:
+            return json.loads(voyage_body.decode("utf-8")), voyage_content_type
+        except Exception as voyage_json_error:
+            raise RuntimeError(f"Trashcore returned invalid JSON: {voyage_json_error}")
+    return voyage_body, voyage_content_type
+
+
+def voyage_trashcore_result_object(payload):
+    if not isinstance(payload, dict):
+        return {}
+    voyage_result = payload.get("result")
+    if isinstance(voyage_result, dict):
+        return voyage_result
+    if isinstance(voyage_result, list) and voyage_result and isinstance(voyage_result[0], dict):
+        return voyage_result[0]
+    return payload
+
+
+def voyage_trashcore_download_link(payload):
+    """Find a provider's direct media URL without mistaking youtube_url for media."""
+    voyage_obj = voyage_trashcore_result_object(payload)
+    if not isinstance(voyage_obj, dict):
+        return None
+    for voyage_key in (
+        "download_url", "downloadUrl", "media_url", "mediaUrl",
+        "download", "link", "file_url", "fileUrl",
+    ):
+        voyage_value = voyage_obj.get(voyage_key)
+        if isinstance(voyage_value, str) and voyage_value.startswith(("https://", "http://")):
+            return voyage_value
+    return None
+
+
+def voyage_trashcore_search(query: str):
+    """Use the supplied ytvideo endpoint as the YouTube search fallback."""
+    voyage_payload, _ = voyage_trashcore_call("ytvideo", query)
+    if not isinstance(voyage_payload, dict) or voyage_payload.get("status") is False:
+        raise RuntimeError("Trashcore search did not return a successful response.")
+    voyage_item = voyage_trashcore_result_object(voyage_payload)
+    voyage_video_id = voyage_item.get("video_id") or voyage_item.get("id")
+    voyage_youtube_url = voyage_item.get("youtube_url") or voyage_item.get("webpage_url")
+    if not voyage_video_id and not voyage_youtube_url:
+        raise RuntimeError("Trashcore search response did not contain a video.")
+    if not voyage_youtube_url and voyage_video_id:
+        voyage_youtube_url = f"https://www.youtube.com/watch?v={voyage_video_id}"
+    return {
+        "id": voyage_video_id,
+        "title": voyage_item.get("title"),
+        "url": voyage_youtube_url,
+        "thumbnail": voyage_item.get("thumbnail"),
+        "duration": voyage_item.get("duration"),
+        "duration_string": voyage_item.get("duration_string"),
+        "channel": voyage_item.get("channel"),
+        "views": voyage_item.get("views"),
+        "download_url": voyage_trashcore_download_link(voyage_payload),
+        "format": voyage_item.get("format"),
+        "source": voyage_item.get("source"),
+        "provider": "trashcore",
+    }
+
+
+def voyage_trashcore_media_file(voyage_url: str, media_format: str):
+    """Try the documented Trashcore endpoint variants and save the returned media.
+
+    The API may return JSON containing a temporary download URL or a binary body.
+    """
+    voyage_kind = "mp3" if media_format in ("mp3", "m4a", "opus", "audio") else "mp4"
+    voyage_errors = []
+    for voyage_endpoint in TRASHCORE_ENDPOINTS[voyage_kind]:
+        try:
+            voyage_payload, voyage_content_type = voyage_trashcore_call(voyage_endpoint, voyage_url)
+            voyage_title = "voyage-media"
+            voyage_download_url = None
+            voyage_media_bytes = None
+            voyage_extension = ".mp3" if voyage_kind == "mp3" else ".mp4"
+
+            if isinstance(voyage_payload, dict):
+                if voyage_payload.get("status") is False:
+                    raise RuntimeError(str(voyage_payload.get("message") or voyage_payload.get("error") or "Provider returned status=false")[:180])
+                voyage_obj = voyage_trashcore_result_object(voyage_payload)
+                voyage_title = voyage_obj.get("title") or voyage_obj.get("name") or voyage_title
+                voyage_download_url = voyage_trashcore_download_link(voyage_payload)
+                voyage_reported_format = str(voyage_obj.get("format") or "").lower()
+                if voyage_reported_format in ("mp3", "m4a", "opus", "mp4", "webm", "mkv"):
+                    voyage_extension = "." + voyage_reported_format
+                if not voyage_download_url:
+                    raise RuntimeError("JSON response did not contain a recognized direct download URL.")
+                voyage_download_request = URLRequest(
+                    voyage_download_url,
+                    headers={"User-Agent": "VoyageMediaAPI/2.5"},
+                    method="GET",
+                )
+                with urlopen(voyage_download_request, timeout=TRASHCORE_TIMEOUT_SECONDS) as voyage_download_response:
+                    voyage_media_bytes = voyage_download_response.read()
+                    voyage_content_type = voyage_download_response.headers.get("Content-Type", voyage_content_type).lower()
+                    voyage_disposition = voyage_download_response.headers.get("Content-Disposition", "")
+                    if "filename=" in voyage_disposition:
+                        voyage_name = voyage_disposition.split("filename=", 1)[1].strip().strip('"')
+                        if voyage_name:
+                            voyage_title = Path(voyage_name).stem
+            else:
+                voyage_media_bytes = voyage_payload
+                voyage_title = "voyage-media"
+
+            if not voyage_media_bytes:
+                raise RuntimeError("Provider returned an empty media file.")
+
+            if "audio/" in voyage_content_type and voyage_kind == "mp3":
+                voyage_extension = mimetypes.guess_extension(voyage_content_type.split(";", 1)[0]) or voyage_extension
+            elif "webm" in voyage_content_type:
+                voyage_extension = ".webm"
+
+            voyage_file_id = uuid.uuid4().hex
+            voyage_path = VOYAGE_DOWNLOAD_DIR / f"{voyage_file_id}{voyage_extension}"
+            voyage_path.write_bytes(voyage_media_bytes)
+            voyage_mime = voyage_content_type.split(";", 1)[0] if "/" in voyage_content_type else (
+                "audio/mpeg" if voyage_kind == "mp3" else "video/mp4"
+            )
+            return {
+                "path": str(voyage_path),
+                "title": voyage_title,
+                "extension": voyage_extension,
+                "mime_type": voyage_mime,
+                "endpoint": voyage_endpoint,
+            }
+        except Exception as voyage_error:
+            voyage_errors.append(f"{voyage_endpoint}: {str(voyage_error)[:120]}")
+    raise RuntimeError("All Trashcore endpoints failed: " + " | ".join(voyage_errors[-4:]))
+
+
 @voyage_app.get("/downloader/ytsearch")
 @voyage_app.get("/api/search")
 def voyage_search(request: Request, q: str = Query(..., min_length=2, max_length=200),
@@ -308,13 +514,22 @@ def voyage_search(request: Request, q: str = Query(..., min_length=2, max_length
                     "duration_string": voyage_item.get("duration_string"),
                     "channel": voyage_item.get("channel") or voyage_item.get("uploader"),
                     "views": voyage_item.get("view_count"),
+                    "provider": "yt-dlp",
                 })
-        return {"status": True, "query": q, "count": len(voyage_results), "results": voyage_results}
+        if voyage_results:
+            return {"status": True, "query": q, "count": len(voyage_results), "provider": "yt-dlp", "results": voyage_results}
+        voyage_fallback = voyage_trashcore_search(q)
+        return {"status": True, "query": q, "count": 1, "provider": "trashcore", "results": [voyage_fallback]}
     except Exception as voyage_error:
-        voyage_message = str(voyage_error)
-        if "Sign in to confirm" in voyage_message or "confirm you’re not a bot" in voyage_message.lower():
-            voyage_message = "YouTube challenged this server request. If you own this API, configure a valid YOUTUBE_COOKIES_FILE Render Secret File and retry. Cookies may help but cannot guarantee access from a blocked server IP."
-        raise HTTPException(status_code=502, detail=f"Search failed: {voyage_message[:400]}")
+        try:
+            voyage_fallback = voyage_trashcore_search(q)
+            return {"status": True, "query": q, "count": 1, "provider": "trashcore", "results": [voyage_fallback]}
+        except Exception as voyage_trashcore_error:
+            raise HTTPException(status_code=502, detail={
+                "message": voyage_youtube_error_message(voyage_error, "Search"),
+                "trashcore": str(voyage_trashcore_error)[:250],
+            })
+
 
 @voyage_app.get("/downloader/ytinfo")
 @voyage_app.get("/api/info")
@@ -326,10 +541,7 @@ def voyage_info(request: Request, url: str = Query(..., min_length=8, max_length
             voyage_data = voyage_ydl.extract_info(voyage_url, download=False)
         return {"status": True, "result": voyage_clean_info(voyage_data)}
     except Exception as voyage_error:
-        voyage_message = str(voyage_error)
-        if "Sign in to confirm" in voyage_message or "confirm you’re not a bot" in voyage_message.lower():
-            voyage_message = "YouTube challenged this server request. Configure a valid YOUTUBE_COOKIES_FILE Render Secret File if you control this API. Cookies may help but cannot guarantee access from a blocked server IP."
-        raise HTTPException(status_code=502, detail=f"Info extraction failed: {voyage_message[:400]}")
+        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Info extraction"))
 
 @voyage_app.get("/downloader/ytformats")
 @voyage_app.get("/api/formats")
@@ -351,10 +563,7 @@ def voyage_formats(request: Request, url: str = Query(..., min_length=8, max_len
                 })
         return {"status": True, "video": voyage_clean_info(voyage_data), "count": len(voyage_formats), "formats": voyage_formats[:100]}
     except Exception as voyage_error:
-        voyage_message = str(voyage_error)
-        if "Sign in to confirm" in voyage_message or "confirm you’re not a bot" in voyage_message.lower():
-            voyage_message = "YouTube challenged this server request. Configure a valid YOUTUBE_COOKIES_FILE Render Secret File if you control this API. Cookies may help but cannot guarantee access from a blocked server IP."
-        raise HTTPException(status_code=502, detail=f"Format extraction failed: {voyage_message[:400]}")
+        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Format extraction"))
 
 @voyage_app.get("/downloader/ytsubtitle")
 @voyage_app.get("/api/subtitles")
@@ -370,7 +579,7 @@ def voyage_subtitles(request: Request, url: str = Query(..., min_length=8, max_l
             "automatic_captions": {key: [{"ext": item.get("ext"), "name": item.get("name")} for item in value[:3]] for key, value in (voyage_data.get("automatic_captions") or {}).items()},
         }
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=f"Subtitle lookup failed: {str(voyage_error)[:250]}")
+        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Subtitle lookup"))
 
 @voyage_app.get("/downloader/ytplaylist")
 @voyage_app.get("/api/playlist")
@@ -392,7 +601,7 @@ def voyage_playlist(request: Request, url: str = Query(..., min_length=8, max_le
                 })
         return {"status": True, "title": voyage_data.get("title"), "count": len(voyage_entries), "entries": voyage_entries}
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=f"Playlist extraction failed: {str(voyage_error)[:250]}")
+        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Playlist extraction"))
 
 def voyage_download_options(voyage_format: str, voyage_quality: str = "best", voyage_output: str = ""):
     voyage_options = {**voyage_ydl_base_options(), "outtmpl": voyage_output, "overwrites": True}
@@ -458,7 +667,26 @@ def voyage_immediate_media(voyage_url: str, voyage_format: str, voyage_quality: 
     except Exception as voyage_error:
         for voyage_item in VOYAGE_DOWNLOAD_DIR.glob(f"{voyage_id}.*"):
             voyage_remove_file(str(voyage_item))
-        raise HTTPException(status_code=502, detail=f"Media extraction failed: {str(voyage_error)[:300]}")
+        try:
+            voyage_fallback = voyage_trashcore_media_file(voyage_url, voyage_format)
+            voyage_fallback_path = Path(voyage_fallback["path"])
+            voyage_fallback_filename = voyage_safe_filename(voyage_fallback["title"]) + voyage_fallback["extension"]
+            voyage_fallback_headers = {
+                "Content-Disposition": ("inline" if inline else "attachment")
+                + "; filename*=UTF-8''"
+                + __import__("urllib.parse", fromlist=["quote"]).quote(voyage_fallback_filename)
+            }
+            return FileResponse(
+                str(voyage_fallback_path),
+                media_type=voyage_fallback["mime_type"],
+                headers=voyage_fallback_headers,
+                background=BackgroundTask(voyage_remove_file, str(voyage_fallback_path)),
+            )
+        except Exception as voyage_trashcore_error:
+            raise HTTPException(status_code=502, detail={
+                "message": voyage_youtube_error_message(voyage_error, "Media extraction"),
+                "trashcore": str(voyage_trashcore_error)[:500],
+            })
     finally:
         _voyage_download_slots.release()
 
@@ -487,7 +715,46 @@ def voyage_named_downloader(request: Request, url: str, media_format: str, respo
             "response_modes": {"json": "Use response=json", "file": "Use response=file to receive the media file directly"},
         }
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=f"Media information extraction failed: {str(voyage_error)[:250]}")
+        voyage_kind = "play" if inline else ("mp3" if media_format in ("mp3", "m4a", "opus") else "mp4")
+        voyage_trashcore_errors = []
+        for voyage_endpoint in TRASHCORE_ENDPOINTS[voyage_kind]:
+            try:
+                voyage_payload, _ = voyage_trashcore_call(voyage_endpoint, voyage_url)
+                if not isinstance(voyage_payload, dict) or voyage_payload.get("status") is False:
+                    raise RuntimeError("Provider did not return a successful JSON response.")
+                voyage_obj = voyage_trashcore_result_object(voyage_payload)
+                voyage_direct_url = voyage_trashcore_download_link(voyage_payload)
+                if not voyage_direct_url:
+                    raise RuntimeError("No direct media URL in provider response.")
+                voyage_result_info = {
+                    "id": voyage_obj.get("video_id") or voyage_obj.get("id"),
+                    "title": voyage_obj.get("title"),
+                    "url": voyage_obj.get("youtube_url") or voyage_url,
+                    "thumbnail": voyage_obj.get("thumbnail"),
+                    "duration": voyage_obj.get("duration"),
+                    "duration_string": voyage_obj.get("duration_string"),
+                    "uploader": voyage_obj.get("channel"),
+                    "view_count": voyage_obj.get("views"),
+                    "description": "",
+                    "webpage_url": voyage_obj.get("youtube_url") or voyage_url,
+                }
+                return {
+                    "status": True,
+                    "result": voyage_clean_info(voyage_result_info),
+                    "format": voyage_obj.get("format") or media_format,
+                    "quality": quality,
+                    "playback_url" if inline else "download_url": voyage_direct_url,
+                    "media_url": voyage_direct_url,
+                    "provider": "trashcore",
+                    "source": voyage_obj.get("source"),
+                    "response_modes": {"json": "Use response=json", "file": "Use response=file to receive the media file directly"},
+                }
+            except Exception as voyage_fallback_error:
+                voyage_trashcore_errors.append(f"{voyage_endpoint}: {str(voyage_fallback_error)[:100]}")
+        raise HTTPException(status_code=502, detail={
+            "message": voyage_youtube_error_message(voyage_error, "Media information extraction"),
+            "trashcore": " | ".join(voyage_trashcore_errors[-4:]),
+        })
 
 
 @voyage_app.get("/downloader/ytplay")
@@ -520,7 +787,7 @@ def voyage_ytthumbnail(request: Request, url: str = Query(..., min_length=8, max
             voyage_data = voyage_ydl.extract_info(voyage_url, download=False)
         return {"status": True, "id": voyage_data.get("id"), "title": voyage_data.get("title"), "thumbnail": voyage_data.get("thumbnail")}
     except Exception as voyage_error:
-        raise HTTPException(status_code=502, detail=f"Thumbnail extraction failed: {str(voyage_error)[:250]}")
+        raise HTTPException(status_code=502, detail=voyage_youtube_error_message(voyage_error, "Thumbnail extraction"))
 
 
 @voyage_app.post("/api/jobs")
