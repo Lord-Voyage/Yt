@@ -1,1 +1,987 @@
+ 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#050505">
+  <title>YT-DLP API</title>
 
+  <style>
+    :root {
+      --bg: #050505;
+      --surface: #0b0b0b;
+      --border: #252525;
+      --text: #f5f5f5;
+      --muted: #858585;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    button,
+    input {
+      font: inherit;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    .header {
+      width: 100%;
+      padding: 23px 16px 18px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+    }
+
+    .brand {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 800;
+      letter-spacing: -0.8px;
+    }
+
+    .brand span {
+      color: var(--muted);
+    }
+
+    .main {
+      width: min(1100px, calc(100% - 36px));
+      margin: 0 auto;
+      padding: 12px 0 38px;
+    }
+
+    .search-section {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 14px 0 25px;
+    }
+
+    .search-form {
+      width: min(320px, 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .search-input {
+      width: 100%;
+      height: 38px;
+      padding: 0 12px;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      outline: none;
+      font-size: 13px;
+    }
+
+    .search-input:focus {
+      border-color: #555;
+    }
+
+    .search-input::placeholder {
+      color: var(--muted);
+    }
+
+    .search-button {
+      width: 90px;
+      height: 32px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--text);
+      color: #050505;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.8px;
+      transition: opacity 0.2s ease;
+    }
+
+    .search-button:hover {
+      opacity: 0.85;
+    }
+
+    .search-button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .status {
+      min-height: 18px;
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 12px;
+      text-align: center;
+    }
+
+    .status.error {
+      color: #ff6464;
+    }
+
+    .status.success {
+      color: #55d68b;
+    }
+
+    .results-section {
+      display: none;
+      padding: 10px 0 28px;
+    }
+
+    .results-section.visible {
+      display: block;
+    }
+
+    .results-heading {
+      margin: 0 0 14px;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .results-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .result-card {
+      min-width: 0;
+      overflow: hidden;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+
+    .result-card img {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      background: #151515;
+    }
+
+    .result-content {
+      padding: 11px;
+    }
+
+    .result-title {
+      margin: 0 0 5px;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.4;
+    }
+
+    .result-meta {
+      margin: 0 0 10px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .result-select {
+      width: 100%;
+      min-height: 30px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: #151515;
+      color: var(--text);
+      font-size: 11px;
+    }
+
+    .player-section {
+      display: none;
+      width: min(750px, 100%);
+      margin: 0 auto;
+      padding: 10px 0 30px;
+    }
+
+    .player-section.visible {
+      display: block;
+    }
+
+    .player-title {
+      margin: 0 0 12px;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .player-frame {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      overflow: hidden;
+      background: #111;
+      border-radius: 6px;
+    }
+
+    .player-frame iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+
+    .selected-info {
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .endpoints-section {
+      padding: 24px 0 20px;
+    }
+
+    .endpoints-section h2 {
+      margin: 0 0 22px;
+      text-align: center;
+      font-size: 17px;
+      font-weight: 800;
+    }
+
+    .endpoint-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .endpoint {
+      overflow: hidden;
+      border-radius: 5px;
+      background: var(--surface);
+    }
+
+    .endpoint-toggle {
+      width: 100%;
+      min-height: 43px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+    }
+
+    .method {
+      flex: 0 0 43px;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 800;
+    }
+
+    .endpoint-path {
+      min-width: 0;
+      flex: 1;
+      font-family: monospace;
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+
+    .endpoint-arrow {
+      color: var(--muted);
+      font-size: 12px;
+      transition: transform 0.2s ease;
+    }
+
+    .endpoint.open .endpoint-arrow {
+      transform: rotate(180deg);
+    }
+
+    .endpoint-details {
+      display: none;
+      padding: 0 12px 13px;
+    }
+
+    .endpoint.open .endpoint-details {
+      display: block;
+    }
+
+    .endpoint-description {
+      margin: 0 0 10px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .code-heading {
+      margin: 10px 0 6px;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+    }
+
+    .code-container {
+      position: relative;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: #080808;
+    }
+
+    .code-container pre {
+      margin: 0;
+      padding: 13px;
+      padding-right: 75px;
+      overflow-x: auto;
+      color: #d2d2d2;
+      font-family: monospace;
+      font-size: 11px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .copy-button {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: #151515;
+      color: var(--text);
+      font-size: 10px;
+      font-weight: 700;
+    }
+
+    .copy-button:hover {
+      background: #252525;
+    }
+
+    .footer {
+      padding: 20px 15px 25px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.8;
+    }
+
+    .footer p {
+      margin: 0;
+    }
+
+    @media (max-width: 760px) {
+      .results-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .main {
+        width: calc(100% - 28px);
+      }
+    }
+
+    @media (max-width: 480px) {
+      .header {
+        padding-top: 19px;
+      }
+
+      .brand {
+        font-size: 19px;
+      }
+
+      .search-form {
+        width: min(290px, 100%);
+      }
+
+      .results-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .endpoint-toggle {
+        padding: 10px;
+      }
+
+      .endpoint-path {
+        font-size: 11px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <header class="header">
+    <h1 class="brand">YT-DLP <span>API</span></h1>
+  </header>
+
+  <main class="main">
+
+    <section class="search-section">
+      <form class="search-form" id="searchForm">
+        <input
+          class="search-input"
+          id="searchInput"
+          type="text"
+          placeholder="Search or paste video URL..."
+          autocomplete="off"
+          required
+        >
+
+        <button class="search-button" id="searchButton" type="submit">
+          SEARCH
+        </button>
+      </form>
+
+      <div class="status" id="searchStatus" aria-live="polite"></div>
+    </section>
+
+    <section class="results-section" id="resultsSection">
+      <h2 class="results-heading" id="resultsHeading">Search Results</h2>
+      <div class="results-grid" id="resultsGrid"></div>
+    </section>
+
+    <section class="player-section" id="playerSection">
+      <h2 class="player-title">Media Preview</h2>
+
+      <div class="player-frame" id="playerFrame"></div>
+
+      <div class="selected-info" id="selectedInfo"></div>
+    </section>
+
+    <section class="endpoints-section">
+      <h2>Endpoints</h2>
+      <div class="endpoint-list" id="endpointList"></div>
+    </section>
+
+  </main>
+
+  <footer class="footer">
+    <p>Crafted by the order of Lord Voyage</p>
+    <p>All rights reserved.</p>
+  </footer>
+
+  <script>
+    const API_BASE = window.location.origin;
+
+    const api = (path) => `${API_BASE}${path}`;
+
+    const state = {
+      selected: null
+    };
+
+    const endpointData = [
+      {
+        method: "GET",
+        path: "/downloader/ytplay",
+        description: "Extract YouTube playback information. Add response=file to receive playable MP4 media from this deployment.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+
+const data = await fetch(
+  API + "/downloader/ytplay?url=" + encodeURIComponent(videoUrl)
+).then(r => r.json());
+
+// Use this URL in a video player.
+videoPlayer.src = data.playback_url;
+
+// Or request the media file directly:
+// Add &response=file to the endpoint URL to receive the MP4 file.`
+      },
+      {
+        method: "GET",
+        path: "/downloader/ytmp3",
+        description: "Extract audio metadata and return an API-hosted MP3 download URL. Use response=file for the MP3 file itself.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+
+const data = await fetch(
+  API + "/downloader/ytmp3?url=" + encodeURIComponent(videoUrl)
+).then(r => r.json());
+
+console.log(data.download_url);
+// Direct file: append &response=file to the endpoint URL.`
+      },
+      {
+        method: "GET",
+        path: "/downloader/ytmp4",
+        description: "Return an API-hosted MP4 download URL, or the MP4 file with response=file.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+
+const data = await fetch(
+  API + "/downloader/ytmp4?url=" + encodeURIComponent(videoUrl)
+).then(r => r.json());
+
+console.log(data.download_url);`
+      },
+      {
+        method: "GET",
+        path: "/downloader/ytsearch",
+        description: "Search YouTube using a text query.",
+        code: `const API = window.location.origin;
+const data = await fetch(
+  API + "/downloader/ytsearch?q=" + encodeURIComponent("Alan Walker")
+).then(r => r.json());
+console.log(data.results);`
+      },
+      {
+        method: "GET",
+        path: "/downloader/ytinfo",
+        description: "Extract video metadata using the named downloader route.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+const data = await fetch(
+  API + "/downloader/ytinfo?url=" + encodeURIComponent(videoUrl)
+).then(r => r.json());
+console.log(data.result);`
+      },
+      {
+        method: "GET",
+        path: "/downloader/ytformats",
+        description: "List available video and audio formats.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+const data = await fetch(
+  API + "/downloader/ytformats?url=" + encodeURIComponent(videoUrl)
+).then(r => r.json());
+console.log(data.formats);`
+      },
+      {
+        method: "GET",
+        path: "/downloader/ytaudio",
+        description: "Return an API-hosted audio download URL or the audio file directly.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+const data = await fetch(
+  API + "/downloader/ytaudio?url=" + encodeURIComponent(videoUrl)
+).then(r => r.json());
+console.log(data.download_url);`
+      },
+      {
+        method: "GET",
+        path: "/downloader/ytthumbnail",
+        description: "Extract the video thumbnail and its metadata.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+const data = await fetch(
+  API + "/downloader/ytthumbnail?url=" + encodeURIComponent(videoUrl)
+).then(r => r.json());
+console.log(data.thumbnail);`
+      },
+      {
+        method: "GET",
+        path: "/api/search",
+        description: "Search for videos and return matching results.",
+        code: `const API = window.location.origin;
+
+const data = await fetch(
+  \`\${API}/api/search?q=\${encodeURIComponent("Alan Walker")}&limit=5\`
+).then(r => r.json());
+
+console.log(data.results);`
+      },
+      {
+        method: "GET",
+        path: "/api/info",
+        description: "Retrieve detailed information about a video.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+
+const data = await fetch(
+  \`\${API}/api/info?url=\${encodeURIComponent(videoUrl)}\`
+).then(r => r.json());
+
+console.log(data.result);`
+      },
+      {
+        method: "GET",
+        path: "/api/formats",
+        description: "Retrieve available download formats for a video.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+
+const data = await fetch(
+  \`\${API}/api/formats?url=\${encodeURIComponent(videoUrl)}\`
+).then(r => r.json());
+
+console.log(data.formats);`
+      },
+      {
+        method: "GET",
+        path: "/api/subtitles",
+        description: "Retrieve available subtitles for a video.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+
+const data = await fetch(
+  \`\${API}/api/subtitles?url=\${encodeURIComponent(videoUrl)}\`
+).then(r => r.json());
+
+console.log(data.subtitles);`
+      },
+      {
+        method: "GET",
+        path: "/api/playlist",
+        description: "Retrieve playlist information and its entries.",
+        code: `const API = window.location.origin;
+const playlistUrl = "https://www.youtube.com/playlist?list=PLAYLIST_ID";
+
+const data = await fetch(
+  \`\${API}/api/playlist?url=\${encodeURIComponent(playlistUrl)}&limit=20\`
+).then(r => r.json());
+
+console.log(data.entries);`
+      },
+      {
+        method: "POST",
+        path: "/api/jobs",
+        description: "Create a media download job.",
+        code: `const API = window.location.origin;
+const videoUrl = "https://www.youtube.com/watch?v=VIDEO_ID";
+
+const data = await fetch(\`\${API}/api/jobs\`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    url: videoUrl,
+    format: "mp3"
+  })
+}).then(r => r.json());
+
+console.log(data.job_id);`
+      },
+      {
+        method: "GET",
+        path: "/api/jobs/{job_id}",
+        description: "Retrieve the status and progress of a download job.",
+        code: `const API = window.location.origin;
+const jobId = "YOUR_JOB_ID";
+
+const data = await fetch(
+  \`\${API}/api/jobs/\${jobId}\`
+).then(r => r.json());
+
+console.log(data);`
+      },
+      {
+        method: "GET",
+        path: "/api/jobs/{job_id}/file",
+        description: "Access the completed download file.",
+        code: `const API = window.location.origin;
+const jobId = "YOUR_JOB_ID";
+
+window.location.href =
+  \`\${API}/api/jobs/\${jobId}/file\`;`
+      },
+      {
+        method: "GET",
+        path: "/api/queue",
+        description: "Retrieve the current download queue.",
+        code: `const API = window.location.origin;
+
+const data = await fetch(
+  \`\${API}/api/queue\`
+).then(r => r.json());
+
+console.log(data.jobs);`
+      },
+      {
+        method: "GET",
+        path: "/api/analytics",
+        description: "Retrieve API analytics and statistics.",
+        code: `const API = window.location.origin;
+
+const data = await fetch(
+  \`\${API}/api/analytics\`
+).then(r => r.json());
+
+console.log(data);`
+      },
+      {
+        method: "GET",
+        path: "/health",
+        description: "Check API health and service availability.",
+        code: `const API = window.location.origin;
+
+const data = await fetch(
+  \`\${API}/health\`
+).then(r => r.json());
+
+console.log(data);`
+      }
+    ];
+
+    function renderEndpoints() {
+      const container = document.getElementById("endpointList");
+
+      container.innerHTML = endpointData.map((endpoint, index) => `
+        <article class="endpoint" data-index="${index}">
+          <button
+            class="endpoint-toggle"
+            type="button"
+            aria-expanded="false"
+          >
+            <span class="method">${endpoint.method}</span>
+            <span class="endpoint-path">${endpoint.path}</span>
+            <span class="endpoint-arrow">⌄</span>
+          </button>
+
+          <div class="endpoint-details">
+            <p class="endpoint-description">
+              ${endpoint.description}
+            </p>
+
+            <div class="code-heading">Example request</div>
+
+            <div class="code-container">
+              <pre></pre>
+              <button class="copy-button" type="button">COPY</button>
+            </div>
+          </div>
+        </article>
+      `).join("");
+
+      container.querySelectorAll(".endpoint").forEach((item, index) => {
+        const endpoint = endpointData[index];
+        const toggle = item.querySelector(".endpoint-toggle");
+        const pre = item.querySelector("pre");
+        const copyButton = item.querySelector(".copy-button");
+
+        pre.textContent = endpoint.code;
+
+        toggle.addEventListener("click", () => {
+          const isOpen = item.classList.toggle("open");
+          toggle.setAttribute("aria-expanded", String(isOpen));
+        });
+
+        copyButton.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(endpoint.code);
+            copyButton.textContent = "COPIED";
+
+            setTimeout(() => {
+              copyButton.textContent = "COPY";
+            }, 1500);
+          } catch (error) {
+            copyButton.textContent = "FAILED";
+
+            setTimeout(() => {
+              copyButton.textContent = "COPY";
+            }, 1500);
+          }
+        });
+      });
+    }
+
+    async function request(path, options = {}) {
+      const response = await fetch(api(path), options);
+
+      let data;
+
+      try {
+        data = await response.json();
+      } catch {
+        throw new Error("The API returned an invalid response.");
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          data.error || data.message || `Request failed (${response.status})`
+        );
+      }
+
+      if (data && data.success === false) {
+        throw new Error(data.error || data.message || "Request failed.");
+      }
+
+      return data;
+    }
+
+    function setSearchStatus(message, type = "") {
+      const element = document.getElementById("searchStatus");
+      element.textContent = message;
+      element.className = `status ${type}`;
+    }
+
+    function fmtDuration(seconds) {
+      if (!seconds || !Number.isFinite(Number(seconds))) {
+        return "Duration unavailable";
+      }
+
+      const total = Number(seconds);
+      const hours = Math.floor(total / 3600);
+      const minutes = Math.floor((total % 3600) / 60);
+      const secs = Math.floor(total % 60);
+
+      if (hours > 0) {
+        return `${hours}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+      }
+
+      return `${minutes}:${String(secs).padStart(2, "0")}`;
+    }
+
+    function showResults(results) {
+      const section = document.getElementById("resultsSection");
+      const grid = document.getElementById("resultsGrid");
+
+      grid.innerHTML = "";
+
+      if (!Array.isArray(results) || results.length === 0) {
+        section.classList.remove("visible");
+        setSearchStatus("No results found.");
+        return;
+      }
+
+      section.classList.add("visible");
+
+      results.forEach((item) => {
+        const card = document.createElement("article");
+        card.className = "result-card";
+
+        const image = document.createElement("img");
+        image.src = item.thumbnail || item.thumbnails?.[0]?.url || "";
+        image.alt = item.title || "Video thumbnail";
+        image.loading = "lazy";
+
+        const content = document.createElement("div");
+        content.className = "result-content";
+
+        const title = document.createElement("h3");
+        title.className = "result-title";
+        title.textContent = item.title || "Untitled";
+
+        const meta = document.createElement("p");
+        meta.className = "result-meta";
+
+        const duration = fmtDuration(item.duration);
+        const uploader = item.uploader || item.channel || "";
+
+        meta.textContent = uploader
+          ? `${duration} · ${uploader}`
+          : duration;
+
+        const selectButton = document.createElement("button");
+        selectButton.className = "result-select";
+        selectButton.type = "button";
+        selectButton.textContent = "SELECT";
+
+        selectButton.addEventListener("click", () => {
+          selectMedia(item);
+        });
+
+        content.append(title, meta, selectButton);
+        card.append(image, content);
+        grid.appendChild(card);
+      });
+
+      document.getElementById("resultsHeading").textContent =
+        "Search Results";
+    }
+
+    function selectMedia(item) {
+      state.selected = item;
+
+      const section = document.getElementById("playerSection");
+      const frame = document.getElementById("playerFrame");
+      const info = document.getElementById("selectedInfo");
+
+      const videoId = item.id || item.video_id;
+      const videoUrl = item.url || (videoId
+        ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`
+        : "");
+
+      frame.innerHTML = "";
+
+      if (videoUrl) {
+        const player = document.createElement("video");
+        player.controls = true;
+        player.playsInline = true;
+        player.preload = "metadata";
+        player.src = API_BASE + "/downloader/ytplay?url=" +
+          encodeURIComponent(videoUrl) + "&response=file";
+        player.setAttribute("aria-label", item.title || "YouTube video player");
+        frame.appendChild(player);
+      } else {
+        frame.textContent = "Preview unavailable.";
+      }
+
+      info.textContent = item.title || "";
+      section.classList.add("visible");
+
+      section.scrollIntoView({
+        behavior: "smooth",
+        block: "start"
+      });
+    }
+
+    async function search() {
+      const input = document.getElementById("searchInput");
+      const button = document.getElementById("searchButton");
+      const query = input.value.trim();
+
+      if (!query) {
+        setSearchStatus("Enter a search query or video URL.", "error");
+        return;
+      }
+
+      button.disabled = true;
+      setSearchStatus("Searching...");
+
+      document.getElementById("resultsSection").classList.remove("visible");
+
+      try {
+        const isUrl = /^https?:\/\//i.test(query);
+
+        if (isUrl) {
+          const isPlaylist = /[?&]list=/i.test(query);
+
+          if (isPlaylist) {
+            const data = await request(
+              `/api/playlist?url=${encodeURIComponent(query)}&limit=20`
+            );
+
+            showResults(data.entries || data.results || []);
+          } else {
+            const data = await request(
+              `/api/info?url=${encodeURIComponent(query)}`
+            );
+
+            const item = data.result || {};
+            showResults([{
+              id: item.id,
+              title: item.title,
+              thumbnail: item.thumbnail,
+              duration: item.duration,
+              uploader: item.uploader,
+              url: item.url
+            }]);
+          }
+        } else {
+          const data = await request(
+            `/downloader/ytsearch?q=${encodeURIComponent(query)}&limit=10`
+          );
+          showResults(data.results || []);
+        }
+      } catch (error) {
+        setSearchStatus(error.message || "Request failed.", "error");
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    document.getElementById("searchButton").addEventListener("click", search);
+    document.getElementById("searchInput").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") search();
+    });
+  </script>
+</body>
+</html>
