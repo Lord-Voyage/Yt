@@ -283,8 +283,8 @@ def voyage_api_root(request: Request):
             "analytics": f"GET {voyage_base_url}/api/analytics",
             "queue": f"GET {voyage_base_url}/api/queue",
         },
-              }
-              
+    }
+
 @voyage_app.get("/health")
 def voyage_health():
     return {"status": True, "service": "voyage-media-api", "version": VOYAGE_VERSION}
@@ -425,7 +425,7 @@ def voyage_download_options(voyage_format: str, voyage_quality: str = "best", vo
             voyage_options["format"] = "bestvideo+bestaudio/best"
         voyage_options["merge_output_format"] = "mp4"
     return voyage_options
-  
+
 
 def voyage_immediate_media(voyage_url: str, voyage_format: str, voyage_quality: str, inline: bool):
     if not _voyage_download_slots.acquire(blocking=False):
